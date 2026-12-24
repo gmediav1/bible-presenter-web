@@ -122,6 +122,15 @@ export function suggestBibleBooks(value, limit = 8) {
     .slice(0, limit)
 }
 
+export function expandReferenceRange(value, verseCount = 10) {
+  const count = Math.min(50, Math.max(1, Math.trunc(Number(verseCount) || 10)))
+  const canonicalReference = suggestBibleBooks(value, 1)[0]?.reference || ""
+  const match = canonicalReference.match(/^(.+\s+\d+):(\d+)(?:-\d+)?$/)
+  if (!match) return null
+  const firstVerse = Number(match[2])
+  return `${match[1]}:${firstVerse}-${firstVerse + count - 1}`
+}
+
 export function resolveBibleBook(value) {
   const query = normalizeBibleSearch(value)
   return bibleBooks.find((book) => terms(book).includes(query)) || null

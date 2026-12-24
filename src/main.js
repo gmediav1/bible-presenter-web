@@ -1,6 +1,7 @@
 import "./styles.css"
-import { suggestBibleBooks } from "../shared/bible-books.js"
+import { expandReferenceRange, suggestBibleBooks } from "../shared/bible-books.js"
 import { cachePassage, readCachedPassage } from "./passage-cache.js"
+import { readRecentReferences, rememberRecentReference } from "./recent-references.js"
 
 const translations = [
   { id: "amp", short: "AMP", name: "Amplified Bible", licensed: true },
@@ -17,11 +18,19 @@ const app = document.querySelector("#app")
 const channel = "BroadcastChannel" in window ? new BroadcastChannel("bible-presenter-live-v1") : null
 const desktop = window.biblePresenterDesktop || null
 const isOutputWindow = location.pathname.startsWith("/output") || new URLSearchParams(location.search).has("output")
-const defaultState = { reference: "John 3:16", translation: "nlt", verses: [], title: "", copyright: "", loading: false, error: "" }
+const defaultPresentation = { backgroundColor: "#151815", textColor: "#f9f6ed", verseNumberColor: "#c8df78", verseNumberScale: 1, backgroundImage: "" }
+const defaultState = { reference: "John 3:16", translation: "nlt", verses: [], title: "", copyright: "", loading: false, error: "", presentation: defaultPresentation }
 const savedState = readSavedState()
 let current = savedState?.translation === "niv" && !savedState.verses?.length
   ? { ...savedState, translation: "nlt" }
   : savedState || defaultState
+current.presentation = normalizePresentation(current.presentation)
+let recentReferences = readRecentReferences(localStorage)
+if (!recentReferences.length && savedState?.verses?.length) recentReferences = rememberRecentReference(localStorage, savedState.reference)
+let appearanceOpen = false
+let remotePanelOpen = false
+let remoteSession = null
+let remoteError = ""
 let outputWindow = null
 let referenceSuggestions = []
 let activeSuggestion = -1
@@ -43,10 +52,15 @@ if (isOutputWindow) {
     if (event.data?.type === "request-state") publishState()
   })
   render()
-  if (desktop) desktop.getSettings().then(applyDesktopSettings)
+  if (desktop) {
+    desktop.getSettings().then(applyDesktopSettings)
+    desktop.getRemoteStatus().then(applyRemoteStatus)
+    desktop.onRemoteCommand(handleRemoteCommand)
+  }
 }
 
 if (isOutputWindow && desktop) desktop.onPresentationState(applyOutputState)
+if (isOutputWindow && desktop) desktop.onPresentationScroll(applyOutputScroll)
 
 window.addEventListener("storage", (event) => {
   if (!isOutputWindow || event.key !== "bible-presenter-live" || !event.newValue) return
@@ -54,22 +68,25 @@ window.addEventListener("storage", (event) => {
 })
 
 channel?.addEventListener("message", (event) => {
-  if (!isOutputWindow || event.data?.type !== "state") return
-  applyOutputState(event.data.state)
+  if (!isOutputWindow) return
+  if (event.data?.type === "state") applyOutputState(event.data.state)
+  if (event.data?.type === "scroll") applyOutputScroll(event.data.position)
 })
 
 window.addEventListener("message", (event) => {
   if (event.origin !== location.origin) return
   if (isOutputWindow && event.data?.type === "state") applyOutputState(event.data.state)
+  if (isOutputWindow && event.data?.type === "scroll") applyOutputScroll(event.data.position)
   if (!isOutputWindow && event.data?.type === "request-state") publishState()
 })
 
 function render() {
+  const previousControlScroll = document.querySelector(".control-panel")?.scrollTop || 0
   const selected = translations.find((translation) => translation.id === current.translation)
-  const verseMarkup = current.loading
+  const passageMarkup = current.loading
     ? `<div class="skeleton reference-skeleton"></div><div class="skeleton verse-skeleton"></div><div class="skeleton verse-skeleton short"></div>`
     : current.verses.length
-      ? current.verses.map((verse) => `<p class="verse"><sup>${verse.number}</sup>${escapeHtml(verse.text)}</p>`).join("")
+      ? current.verses.map((verse) => verseMarkup(verse)).join("")
       : `<div class="empty"><p>Stelle eingeben und anzeigen.</p><span>Zum Beispiel: John 3:16-18</span></div>`
 
   app.innerHTML = `
@@ -83,10 +100,35 @@ function render() {
               <input id="reference" name="reference" value="${escapeAttr(current.reference)}" autocomplete="off" spellcheck="false" placeholder="z. B. Mat 5:3-10 oder Ps 23" role="combobox" aria-autocomplete="list" aria-controls="reference-suggestions" aria-expanded="false" />
               <button class="show-button" type="submit">Anzeigen</button>
             </div>
+            <div class="chapter-navigation" aria-label="Stellenbereich und Kapitel wechseln"><button id="show-ten-verses" class="range-button" type="button" title="Ab dem Startvers zehn Verse anzeigen">10 Verse</button><button id="previous-chapter" type="button" title="Vorheriges Kapitel" aria-label="Vorheriges Kapitel">←</button><button id="next-chapter" type="button" title="Nächstes Kapitel" aria-label="Nächstes Kapitel">→</button></div>
+            <div class="inline-keypad" aria-label="Zahlen und Zeichen einfügen">
+              ${["1", "2", "3", "4", "5", "6", "7", "8", "9", ":", "0", "-"].map((key) => `<button type="button" data-reference-key="${key}" data-reference-target="reference" aria-label="${key} einfügen">${key}</button>`).join("")}
+              <button class="keypad-clear" type="button" data-reference-clear="reference" aria-label="Eingabe vollständig löschen">Clear</button>
+            </div>
+            <section class="recent-references" aria-label="Zuletzt angezeigte Bibelstellen">
+              <span class="recent-label">Zuletzt angezeigt</span>
+              <div class="recent-list">
+                ${recentReferences.length
+                  ? recentReferences.map((reference, index) => `<button type="button" data-recent-reference="${index}" title="${escapeAttr(reference)} erneut anzeigen">${escapeHtml(reference)}</button>`).join("")
+                  : '<span class="recent-empty">Noch keine Stellen angezeigt.</span>'}
+              </div>
+            </section>
             <div id="reference-suggestions" class="reference-suggestions" role="listbox" hidden></div>
           </div>
           <p class="help">Kürzel funktionieren: Mat, Ps, Joh, 1 Kor …</p>
         </form>
+        <details class="appearance-settings" ${appearanceOpen ? "open" : ""}>
+          <summary>Darstellung der Ausgabe</summary>
+          <div class="appearance-fields">
+            <label>Hintergrundfarbe <input id="background-color" type="color" value="${escapeAttr(current.presentation.backgroundColor)}" /></label>
+            <label>Schriftfarbe <input id="text-color" type="color" value="${escapeAttr(current.presentation.textColor)}" /></label>
+            <label>Versnummern <input id="verse-number-color" type="color" value="${escapeAttr(current.presentation.verseNumberColor)}" /></label>
+            <label>Größe Versnummern <span class="range-row"><input id="verse-number-scale" type="range" min="0.7" max="2.4" step="0.1" value="${current.presentation.verseNumberScale}" /><output id="verse-number-scale-value">${Math.round(current.presentation.verseNumberScale * 100)}%</output></span></label>
+            <label class="image-picker">Hintergrundbild <input id="background-image" type="file" accept="image/png,image/jpeg,image/webp" /></label>
+            <button id="remove-background-image" class="secondary-button" type="button" ${current.presentation.backgroundImage ? "" : "disabled"}>Hintergrundbild entfernen</button>
+            <p id="background-image-status" class="appearance-note">${current.presentation.backgroundImage ? "Eigenes Hintergrundbild aktiv." : "PNG, JPG oder WebP · wird lokal gespeichert."}</p>
+          </div>
+        </details>
         <section class="translation-section" aria-labelledby="translation-heading">
           <h2 id="translation-heading">Übersetzung</h2>
           <div class="translation-list">
@@ -99,16 +141,18 @@ function render() {
         <div class="output-controls">
           <button id="open-output" class="output-button" type="button">${desktop ? "Ausgabe auf Bildschirm 2 öffnen" : "Ausgabefenster öffnen"}</button>
           <p>${desktop ? "Der zweite Bildschirm wird automatisch erkannt und im Vollbild verwendet." : "Danach das Fenster auf Bildschirm 2 in Vollbild setzen."}</p>
+          ${desktop ? '<button id="check-updates" class="secondary-button" type="button">Nach Updates suchen</button>' : ""}
           ${!desktop ? '<a class="download-button" href="https://github.com/gmediav1/bible-presenter-web/releases/download/v1.0.1/Bible-Presenter-Setup-1.0.1.exe" target="_blank" rel="noopener">Windows-App herunterladen</a><p class="download-note">Windows 10/11 · eigener Installer · ca. 90 MB</p><a class="repair-link" href="https://github.com/gmediav1/bible-presenter-web/releases/download/v1.0.1/Repariere-Bible-Presenter.ps1" target="_blank" rel="noopener">Alte Installation reparieren</a>' : ""}
           ${desktop ? `<label class="display-label" for="output-display">Ausgabebildschirm</label><select id="output-display"><option value="">Automatisch: zweiter Bildschirm</option>${desktopSettings.displays.map((display) => `<option value="${escapeAttr(display.id)}" ${display.id === desktopSettings.preferredOutputDisplayId ? "selected" : ""}>${escapeHtml(display.label)}</option>`).join("")}</select>` : ""}
         </div>
+        ${desktop ? remoteSettingsMarkup() : ""}
         <footer><span>8 Übersetzungen eingerichtet</span><span class="status ${current.verses.length ? "ready" : ""}">${current.verses.length ? "Live bereit" : "Bereit"}</span></footer>
       </aside>
       <section class="stage-wrap">
         <div class="stage-toolbar"><span>${selected.short} - ${selected.name}</span><button id="fullscreen" type="button">Vollbild</button></div>
         <article class="stage" aria-live="polite">
           <div class="stage-content">
-            ${verseMarkup}
+            ${passageMarkup}
           </div>
           <div class="stage-footer"><span>${escapeHtml(current.title || current.reference)}</span><span>${selected.short}</span></div>
         </article>
@@ -117,11 +161,34 @@ function render() {
       </section>
     </section>`
 
+  document.querySelector(".control-panel").scrollTop = previousControlScroll
+
   document.querySelector("#reference-form").addEventListener("submit", loadPassage)
   const referenceInput = document.querySelector("#reference")
   referenceInput.addEventListener("input", updateReferenceSuggestions)
   referenceInput.addEventListener("keydown", handleReferenceKeys)
   referenceInput.addEventListener("blur", () => setTimeout(closeReferenceSuggestions, 120))
+  document.querySelectorAll("[data-reference-key]").forEach((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault())
+    button.addEventListener("click", () => insertReferenceKey(button.dataset.referenceKey, button.dataset.referenceTarget))
+  })
+  document.querySelectorAll("[data-reference-clear]").forEach((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault())
+    button.addEventListener("click", () => clearReference(button.dataset.referenceClear))
+  })
+  document.querySelectorAll("[data-recent-reference]").forEach((button) => {
+    button.addEventListener("click", () => openRecentReference(Number(button.dataset.recentReference)))
+  })
+  document.querySelector(".appearance-settings").addEventListener("toggle", (event) => {
+    appearanceOpen = event.currentTarget.open
+  })
+  document.querySelector(".remote-settings")?.addEventListener("toggle", (event) => {
+    remotePanelOpen = event.currentTarget.open
+  })
+  document.querySelector("#remote-toggle")?.addEventListener("click", toggleRemote)
+  document.querySelectorAll("[data-copy-remote]").forEach((button) => {
+    button.addEventListener("click", () => copyRemoteUrl(Number(button.dataset.copyRemote)))
+  })
   document.querySelectorAll("[data-translation]").forEach((button) => button.addEventListener("click", () => {
     current.translation = button.dataset.translation
     current.error = ""
@@ -130,10 +197,89 @@ function render() {
   }))
   document.querySelector("#fullscreen").addEventListener("click", toggleFullscreen)
   document.querySelector("#open-output").addEventListener("click", openOutput)
+  document.querySelector("#check-updates")?.addEventListener("click", checkForUpdates)
+  document.querySelector("#previous-chapter").addEventListener("click", () => shiftChapter(-1))
+  document.querySelector("#next-chapter").addEventListener("click", () => shiftChapter(1))
+  document.querySelector("#show-ten-verses").addEventListener("click", showTenVerses)
+  document.querySelector(".stage").addEventListener("scroll", syncOutputScroll, { passive: true })
+  wirePresentationSettings()
+  applyPresentationStyle(document.querySelector(".stage"), current.presentation)
   document.querySelector("#output-display")?.addEventListener("change", async (event) => {
     desktopSettings.preferredOutputDisplayId = await desktop.setOutputDisplay(event.currentTarget.value)
     render()
   })
+}
+
+function remoteSettingsMarkup() {
+  return `<details class="remote-settings" ${remotePanelOpen ? "open" : ""}>
+    <summary>Handy-Steuerung im WLAN</summary>
+    <div class="remote-fields">
+      <p>Öffne die Adresse auf deinem Handy im selben WLAN und gib den Code ein.</p>
+      ${remoteSession?.active ? `
+        <div class="remote-code-label">Kopplungscode</div><div class="remote-code">${escapeHtml(remoteSession.code)}</div>
+        ${(remoteSession.urls || []).map((entry, index) => `<div class="remote-link"><label for="remote-url-${index}">${escapeHtml(entry.label)}</label><div><input id="remote-url-${index}" readonly value="${escapeAttr(entry.url)}" /><button type="button" data-copy-remote="${index}" class="secondary-button">Kopieren</button></div></div>`).join("")}
+        <button id="remote-toggle" class="secondary-button remote-stop" type="button">Handy-Steuerung stoppen</button>`
+      : '<button id="remote-toggle" class="output-button" type="button">Handy-Steuerung starten</button>'}
+      ${remoteError ? `<p class="remote-error" role="alert">${escapeHtml(remoteError)}</p>` : ""}
+    </div>
+  </details>`
+}
+
+function applyRemoteStatus(result) {
+  if (!result?.active) return
+  remoteSession = result
+  render()
+}
+
+async function toggleRemote(event) {
+  const button = event.currentTarget
+  button.disabled = true
+  button.textContent = remoteSession?.active ? "Wird gestoppt …" : "Wird gestartet …"
+  try {
+    const result = remoteSession?.active ? await desktop.stopRemote() : await desktop.startRemote()
+    if (!result?.ok) throw new Error(result?.error || "WLAN-Steuerung konnte nicht gestartet werden.")
+    remoteSession = result.active ? result : null
+    remoteError = ""
+    remotePanelOpen = true
+    render()
+    if (remoteSession) publishState()
+  } catch (error) {
+    remoteError = error.message || "WLAN-Steuerung fehlgeschlagen."
+    remotePanelOpen = true
+    render()
+  }
+}
+
+async function copyRemoteUrl(index) {
+  const url = remoteSession?.urls?.[index]?.url
+  const field = document.querySelector(`#remote-url-${index}`)
+  if (!url || !field) return
+  try {
+    await navigator.clipboard.writeText(url)
+  } catch {
+    field.select()
+    document.execCommand("copy")
+  }
+  field.focus()
+}
+
+function handleRemoteCommand(command) {
+  const input = document.querySelector("#reference")
+  if (!input || typeof command?.reference !== "string") return
+  const requested = command.reference.trim()
+  const suggestion = /\d+:\d+(?:-\d+)?\s*$/.test(requested) ? suggestBibleBooks(requested, 1)[0] : null
+  const normalized = suggestion?.reference || requested
+  const reference = command.tenVerses ? expandReferenceRange(normalized, 10) : normalized
+  if (!reference) {
+    current.error = "Für 10 Verse zuerst eine Stelle mit Kapitel und Vers eingeben."
+    render()
+    publishState()
+    return
+  }
+  current.reference = reference
+  if (translations.some((translation) => translation.id === command.translation)) current.translation = command.translation
+  input.value = reference
+  loadPassage()
 }
 
 function applyDesktopSettings(settings) {
@@ -148,9 +294,82 @@ function applyDesktopSettings(settings) {
 
 function updateReferenceSuggestions(event) {
   current.reference = event.currentTarget.value
+  syncReferenceFields(current.reference, "reference")
+  refreshReferenceSuggestions()
+}
+
+function refreshReferenceSuggestions() {
+  const field = document.querySelector("#reference")
+  const firstSuggestion = /\d+:\d+(?:-\d+)?\s*$/.test(current.reference)
+    ? suggestBibleBooks(current.reference, 1)[0]
+    : null
+  if (field && firstSuggestion) {
+    current.reference = firstSuggestion.reference
+    field.value = firstSuggestion.reference
+    syncReferenceFields(current.reference, "reference")
+    referenceSuggestions = []
+    activeSuggestion = -1
+    paintReferenceSuggestions()
+    return
+  }
   referenceSuggestions = suggestBibleBooks(current.reference)
   activeSuggestion = referenceSuggestions.length ? 0 : -1
   paintReferenceSuggestions()
+}
+
+function syncReferenceFields(value, sourceId) {
+  document.querySelectorAll("#reference").forEach((field) => {
+    if (field.id !== sourceId) field.value = value
+  })
+}
+
+function insertReferenceKey(key, targetId = "reference") {
+  const field = document.querySelector(`#${targetId}`)
+  if (!field) return
+  const start = field.selectionStart ?? field.value.length
+  const end = field.selectionEnd ?? field.value.length
+  const replacement = key === "backspace" ? "" : key
+  const nextStart = key === "backspace" && start === end ? Math.max(0, start - 1) : start
+  const nextEnd = end
+  field.setRangeText(replacement, nextStart, nextEnd, "end")
+  current.reference = field.value
+  syncReferenceFields(current.reference, targetId)
+  refreshReferenceSuggestions()
+  field.focus()
+}
+
+function clearReference(targetId = "reference") {
+  const field = document.querySelector(`#${targetId}`)
+  if (!field) return
+  field.value = ""
+  current.reference = ""
+  closeReferenceSuggestions()
+  syncReferenceFields("", targetId)
+  field.focus()
+}
+
+function openRecentReference(index) {
+  const reference = recentReferences[index]
+  const field = document.querySelector("#reference")
+  if (!reference || !field) return
+  current.reference = reference
+  field.value = reference
+  closeReferenceSuggestions()
+  loadPassage()
+}
+
+async function checkForUpdates(event) {
+  const button = event.currentTarget
+  button.disabled = true
+  button.textContent = "Suche nach Updates …"
+  try {
+    const result = await desktop.checkForUpdates()
+    if (!result?.ok) throw new Error(result?.error || "Die Update-Suche ist nicht verfügbar.")
+    button.textContent = "Update-Suche gestartet"
+  } catch (error) {
+    button.textContent = error.message || "Update-Suche fehlgeschlagen"
+  }
+  setTimeout(() => { if (document.contains(button)) { button.disabled = false; button.textContent = "Nach Updates suchen" } }, 2500)
 }
 
 function paintReferenceSuggestions() {
@@ -177,6 +396,7 @@ function selectReferenceSuggestion(index) {
   if (!suggestion || !field) return
   current.reference = suggestion.reference
   field.value = suggestion.reference
+  syncReferenceFields(current.reference, "reference")
   closeReferenceSuggestions()
   field.focus()
 }
@@ -207,26 +427,163 @@ function handleReferenceKeys(event) {
 
 function renderOutput() {
   const selected = translations.find((translation) => translation.id === current.translation) || translations[0]
-  const verseMarkup = current.verses.length
-    ? current.verses.map((verse) => `<p class="verse"><sup>${verse.number}</sup>${escapeHtml(verse.text)}</p>`).join("")
+  const passageMarkup = current.verses.length
+    ? current.verses.map((verse) => verseMarkup(verse)).join("")
     : `<div class="empty"><p>Ausgabe verbunden.</p><span>Wähle im Bedienfenster eine Bibelstelle.</span></div>`
 
   app.innerHTML = `
     <main class="output-stage" aria-live="polite">
       <button id="output-fullscreen" class="output-fullscreen" type="button">Vollbild starten</button>
-      <div class="stage-content">${verseMarkup}</div>
-      <div class="stage-footer"><span>${escapeHtml(current.title || current.reference)}</span><span>${selected.short}</span></div>
+      <div class="stage-content">${passageMarkup}</div>
+      <div class="stage-footer output-stage-footer"><span class="output-reference">${escapeHtml(current.title || current.reference)}</span><span class="output-translation">${selected.short}</span></div>
     </main>`
   document.querySelector("#output-fullscreen").addEventListener("click", toggleOutputFullscreen)
+  applyPresentationStyle(document.querySelector(".output-stage"), current.presentation)
+}
+
+function verseMarkup(verse) {
+  return `<p class="verse"><sup>${verse.number}</sup>${escapeHtml(displayVerseText(verse))}</p>`
+}
+
+function displayVerseText(verse) {
+  const value = String(verse.text || "")
+  if (current.translation !== "nlt") return value
+  return value.replace(new RegExp(`^\\s*${escapeRegExp(String(verse.number))}(?=[\\s“”"'])\\s*`), "")
+}
+
+function shiftChapter(direction) {
+  const field = document.querySelector("#reference")
+  const reference = field?.value.trim() || current.reference
+  const match = reference.match(/^(.+?\s+)(\d+)(.*)$/)
+  if (!match) {
+    current.error = "Gib zuerst eine Bibelstelle wie John 3:16 ein."
+    render()
+    return
+  }
+  const chapter = Math.max(1, Number(match[2]) + direction)
+  const nextReference = `${match[1]}${chapter}${match[3]}`
+  current.reference = nextReference
+  field.value = nextReference
+  syncReferenceFields(nextReference, "reference")
+  loadPassage()
+}
+
+function showTenVerses() {
+  const field = document.querySelector("#reference")
+  const reference = expandReferenceRange(field?.value || current.reference, 10)
+  if (!reference) {
+    current.error = "Gib zuerst einen Startvers wie Joh 3:1 ein."
+    render()
+    return
+  }
+  current.reference = reference
+  field.value = reference
+  closeReferenceSuggestions()
+  loadPassage()
+}
+
+function normalizePresentation(value) {
+  const input = value && typeof value === "object" ? value : {}
+  const color = (candidate, fallback) => /^#[0-9a-f]{6}$/i.test(candidate || "") ? candidate : fallback
+  const scale = Number(input.verseNumberScale)
+  return {
+    backgroundColor: color(input.backgroundColor, defaultPresentation.backgroundColor),
+    textColor: color(input.textColor, defaultPresentation.textColor),
+    verseNumberColor: color(input.verseNumberColor, defaultPresentation.verseNumberColor),
+    verseNumberScale: Number.isFinite(scale) ? Math.min(2.4, Math.max(0.7, scale)) : defaultPresentation.verseNumberScale,
+    backgroundImage: typeof input.backgroundImage === "string" && input.backgroundImage.startsWith("data:image/") ? input.backgroundImage : ""
+  }
+}
+
+function wirePresentationSettings() {
+  const update = () => {
+    current.presentation = normalizePresentation({
+      backgroundColor: document.querySelector("#background-color").value,
+      textColor: document.querySelector("#text-color").value,
+      verseNumberColor: document.querySelector("#verse-number-color").value,
+      verseNumberScale: document.querySelector("#verse-number-scale").value,
+      backgroundImage: current.presentation.backgroundImage
+    })
+    document.querySelector("#verse-number-scale-value").value = `${Math.round(current.presentation.verseNumberScale * 100)}%`
+    applyPresentationStyle(document.querySelector(".stage"), current.presentation)
+    publishState()
+  }
+  document.querySelectorAll("#background-color, #text-color, #verse-number-color, #verse-number-scale").forEach((input) => input.addEventListener("input", update))
+  document.querySelector("#background-image").addEventListener("change", loadBackgroundImage)
+  document.querySelector("#remove-background-image").addEventListener("click", () => {
+    current.presentation.backgroundImage = ""
+    applyPresentationStyle(document.querySelector(".stage"), current.presentation)
+    publishState()
+    render()
+  })
+}
+
+async function loadBackgroundImage(event) {
+  const file = event.currentTarget.files?.[0]
+  if (!file) return
+  const status = document.querySelector("#background-image-status")
+  try {
+    status.textContent = "Bild wird vorbereitet …"
+    const image = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => { const loaded = new Image(); loaded.onload = () => resolve(loaded); loaded.onerror = reject; loaded.src = reader.result }
+      reader.onerror = reject
+      reader.readAsDataURL(file)
+    })
+    const ratio = Math.min(1, 1600 / image.naturalWidth)
+    const canvas = document.createElement("canvas")
+    canvas.width = Math.round(image.naturalWidth * ratio)
+    canvas.height = Math.round(image.naturalHeight * ratio)
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height)
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.78)
+    if (dataUrl.length > 2_500_000) throw new Error("Das Bild ist nach der Optimierung noch zu groß. Bitte ein kleineres Bild wählen.")
+    current.presentation.backgroundImage = dataUrl
+    applyPresentationStyle(document.querySelector(".stage"), current.presentation)
+    publishState()
+    status.textContent = "Eigenes Hintergrundbild aktiv."
+    document.querySelector("#remove-background-image").disabled = false
+  } catch (error) {
+    status.textContent = error.message || "Das Bild konnte nicht geladen werden."
+  }
+}
+
+function applyPresentationStyle(element, presentation) {
+  if (!element) return
+  const settings = normalizePresentation(presentation)
+  element.style.setProperty("--presentation-background", settings.backgroundColor)
+  element.style.setProperty("--presentation-text", settings.textColor)
+  element.style.setProperty("--presentation-number", settings.verseNumberColor)
+  element.style.setProperty("--presentation-number-scale", settings.verseNumberScale)
+  element.style.backgroundImage = settings.backgroundImage ? `linear-gradient(rgb(0 0 0 / 24%), rgb(0 0 0 / 24%)), url(${settings.backgroundImage})` : "none"
+}
+
+function syncOutputScroll(event) {
+  const source = event.currentTarget
+  const maximum = source.scrollHeight - source.clientHeight
+  if (maximum <= 0) return
+  const position = source.scrollTop / maximum
+  desktop?.sendPresentationScroll(position)
+  channel?.postMessage({ type: "scroll", position })
+  if (outputWindow && !outputWindow.closed) outputWindow.postMessage({ type: "scroll", position }, location.origin)
+}
+
+function applyOutputScroll(position) {
+  const ratio = Number(position)
+  if (!Number.isFinite(ratio)) return
+  const output = document.querySelector(".output-stage")
+  if (!output) return
+  requestAnimationFrame(() => { output.scrollTop = Math.max(0, Math.min(1, ratio)) * (output.scrollHeight - output.clientHeight) })
 }
 
 async function loadPassage(event) {
   event?.preventDefault()
-  const field = document.querySelector("#reference")
+  const field = event?.currentTarget?.querySelector("input") || document.querySelector("#reference")
   current.reference = field?.value.trim() || current.reference
+  syncReferenceFields(current.reference, field?.id)
   const cached = readCachedPassage(localStorage, current.translation, current.reference)
   if (cached) {
     current = { ...current, ...cached, loading: false, error: "" }
+    recentReferences = rememberRecentReference(localStorage, current.reference)
     render()
     publishState()
     return
@@ -243,6 +600,7 @@ async function loadPassage(event) {
     if (!result.ok) throw new Error(payload.error || "Die Bibelstelle konnte nicht geladen werden.")
     cachePassage(localStorage, current.translation, current.reference, payload)
     current = { ...current, ...payload, loading: false, error: "" }
+    if (current.verses.length) recentReferences = rememberRecentReference(localStorage, current.reference)
   } catch (error) {
     current.loading = false
     current.verses = []
@@ -298,7 +656,7 @@ async function openOutput() {
 }
 
 function publishState() {
-  const state = { ...current, loading: false }
+  const state = { ...current, recentReferences: [...recentReferences], loading: false }
   localStorage.setItem("bible-presenter-live", JSON.stringify(state))
   desktop?.sendPresentationState(state)
   desktop?.saveControlPreferences({ reference: state.reference, translation: state.translation })
@@ -341,3 +699,4 @@ function readSavedState() {
 
 function escapeHtml(value = "") { return String(value).replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#039;", '"': "&quot;" }[char])) }
 function escapeAttr(value = "") { return escapeHtml(value) }
+function escapeRegExp(value = "") { return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { resolveBibleBook, suggestBibleBooks } from "../shared/bible-books.js"
+import { expandReferenceRange, resolveBibleBook, suggestBibleBooks } from "../shared/bible-books.js"
 
 test("short English aliases produce canonical suggestions", () => {
   assert.equal(suggestBibleBooks("mat")[0].reference, "Matthew")
@@ -17,4 +17,11 @@ test("German aliases and umlauts work", () => {
 test("common spelling mistakes still find the intended book", () => {
   assert.equal(suggestBibleBooks("mathew")[0].name, "Matthew")
   assert.equal(suggestBibleBooks("psamls")[0].name, "Psalms")
+})
+
+test("ten verse ranges expand compact and canonical references", () => {
+  assert.equal(expandReferenceRange("joh3:1"), "John 3:1-10")
+  assert.equal(expandReferenceRange("Joh 3:16"), "John 3:16-25")
+  assert.equal(expandReferenceRange("1 kor13:4", 10), "1 Corinthians 13:4-13")
+  assert.equal(expandReferenceRange("Ps 23"), null)
 })

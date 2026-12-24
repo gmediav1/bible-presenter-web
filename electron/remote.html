@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#171a18" />
+    <title>Bible Presenter · Handy-Steuerung</title>
+    <link rel="stylesheet" href="/remote.css" />
+    <script type="module" src="/remote.js"></script>
+  </head>
+  <body>
+    <main class="remote-app">
+      <header><span class="brand-mark" aria-hidden="true"></span><div><strong>Bible Presenter</strong><small>Handy-Steuerung im WLAN</small></div></header>
+
+      <section id="pairing" class="card">
+        <h1>Mit dem Laptop verbinden</h1>
+        <p>Gib den achtstelligen Code ein, der in Bible Presenter auf dem Laptop angezeigt wird.</p>
+        <form id="pair-form">
+          <label for="pair-code">Kopplungscode</label>
+          <input id="pair-code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required placeholder="12345678" />
+          <button type="submit">Verbinden</button>
+        </form>
+      </section>
+
+      <section id="controller" class="card" hidden>
+        <div class="connected"><span class="connected-dot" aria-hidden="true"></span>Mit dem Laptop verbunden</div>
+        <p class="current-label">Aktuelle Anzeige</p>
+        <p id="current-passage" class="current-passage">Wird geladen …</p>
+        <form id="reference-form">
+          <label for="reference">Bibelstelle</label>
+          <div class="reference-search">
+            <input id="reference" role="combobox" aria-autocomplete="list" aria-controls="reference-suggestions" aria-expanded="false" autocomplete="off" autocapitalize="off" inputmode="text" spellcheck="false" enterkeyhint="go" placeholder="z. B. Joh 3:16 oder Mat 5:3" required />
+            <div id="reference-suggestions" class="reference-suggestions" role="listbox" hidden></div>
+          </div>
+          <div class="chapter-navigation" aria-label="Stellenbereich und Kapitel wechseln">
+            <button id="ten-verses" class="range-button" type="button" title="Ab dem Startvers zehn Verse anzeigen">10 Verse</button>
+            <button id="previous-chapter" type="button" title="Vorheriges Kapitel" aria-label="Vorheriges Kapitel">←</button>
+            <button id="next-chapter" type="button" title="Nächstes Kapitel" aria-label="Nächstes Kapitel">→</button>
+          </div>
+          <div class="inline-keypad" aria-label="Zahlen und Zeichen einfügen">
+            <button type="button" data-reference-key="1" aria-label="1 einfügen">1</button>
+            <button type="button" data-reference-key="2" aria-label="2 einfügen">2</button>
+            <button type="button" data-reference-key="3" aria-label="3 einfügen">3</button>
+            <button type="button" data-reference-key="4" aria-label="4 einfügen">4</button>
+            <button type="button" data-reference-key="5" aria-label="5 einfügen">5</button>
+            <button type="button" data-reference-key="6" aria-label="6 einfügen">6</button>
+            <button type="button" data-reference-key="7" aria-label="7 einfügen">7</button>
+            <button type="button" data-reference-key="8" aria-label="8 einfügen">8</button>
+            <button type="button" data-reference-key="9" aria-label="9 einfügen">9</button>
+            <button type="button" data-reference-key=":" aria-label=": einfügen">:</button>
+            <button type="button" data-reference-key="0" aria-label="0 einfügen">0</button>
+            <button type="button" data-reference-key="-" aria-label="- einfügen">-</button>
+            <button class="keypad-clear" type="button" id="clear-reference" aria-label="Eingabe vollständig löschen">Clear</button>
+          </div>
+          <section class="recent-references" aria-label="Zuletzt angezeigte Bibelstellen">
+            <span class="recent-label">Zuletzt angezeigt</span>
+            <div id="recent-list" class="recent-list"><span class="recent-empty">Noch keine Stellen angezeigt.</span></div>
+          </section>
+          <label for="translation">Übersetzung</label>
+          <select id="translation">
+            <option value="nlt">NLT · New Living Translation</option>
+            <option value="niv">NIV · New International Version</option>
+            <option value="amp">AMP · Amplified Bible</option>
+            <option value="kjv">KJV · King James Version</option>
+            <option value="asv">ASV · American Standard Version</option>
+            <option value="web">WEB · World English Bible</option>
+            <option value="wmb">WMB · World Messianic Bible</option>
+            <option value="bsb">BSB · Berean Study Bible</option>
+          </select>
+          <div class="actions"><button type="submit">Anzeigen</button></div>
+        </form>
+      </section>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+      <p class="hint">Laptop und Handy müssen im selben WLAN sein. Die Steuerung endet, sobald du sie am Laptop stoppst.</p>
+    </main>
+  </body>
+</html>
