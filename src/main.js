@@ -487,15 +487,29 @@ function passageVersesMarkup() {
 }
 
 function scrollToActiveVerse(stage) {
+  if (!stage) return
+  stage.classList.toggle("verse-centered", current.displayMode !== "single")
   const verse = stage.querySelector(".active-verse")
   if (!verse) return
-  const top = verse.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
-  const inset = Math.min(64, stage.clientHeight * 0.1)
-  const target = current.activeVerseIndex === 0 ? 0 : top - inset
+  const content = stage.querySelector(".stage-content")
+  const verses = content.querySelectorAll(".verse")
+  const footerHeight = stage.matches(".output-stage") ? stage.querySelector(".stage-footer")?.offsetHeight || 0 : 0
+  const readingHeight = stage.clientHeight - footerHeight
+  content.style.paddingTop = Math.max(32, (readingHeight - verses[0].offsetHeight) / 2) + "px"
+  content.style.paddingBottom = Math.max(32, (readingHeight - verses[verses.length - 1].offsetHeight) / 2) + "px"
+  const stageRect = stage.getBoundingClientRect()
+  const verseRect = verse.getBoundingClientRect()
+  const footer = stage.querySelector(".stage-footer")
+  const visibleHeight = stage.clientHeight - (stage.matches(".output-stage") ? footer?.offsetHeight || 0 : 0)
+  const target = Math.max(0, Math.min(stage.scrollHeight - stage.clientHeight,
+    stage.scrollTop + verseRect.top - stageRect.top + verseRect.height / 2 - visibleHeight / 2))
   if (stage.matches(".stage")) {
-    stage.dataset.programmaticScroll = String(Math.max(0, Math.min(target, stage.scrollHeight - stage.clientHeight)))
+    stage.dataset.programmaticScroll = String(target)
+    clearTimeout(stage.scrollSyncTimer)
+    stage.scrollSyncTimer = setTimeout(() => { delete stage.dataset.programmaticScroll }, 1500)
+    stage.addEventListener("wheel", () => { delete stage.dataset.programmaticScroll }, { once: true, passive: true })
   }
-  stage.scrollTop = target
+  stage.scrollTo({ top: target, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" })
 }
 
 function verseMarkup(verse, active) {
@@ -617,8 +631,7 @@ function applyPresentationStyle(element, presentation) {
 function syncOutputScroll(event) {
   const source = event.currentTarget
   const programmaticScroll = source.dataset.programmaticScroll
-  delete source.dataset.programmaticScroll
-  if (programmaticScroll !== undefined && Math.abs(source.scrollTop - Number(programmaticScroll)) < 1) return
+  if (programmaticScroll !== undefined) return
   const maximum = source.scrollHeight - source.clientHeight
   if (maximum <= 0) return
   const position = source.scrollTop / maximum
@@ -735,10 +748,27 @@ function applyOutputState(state) {
   outputStateSignature = signature
   const stage = document.querySelector(".output-stage")
   const previousScroll = stage?.scrollTop || 0
+  const verseOnlyChange = stage && current.reference === state.reference
+    && current.translation === state.translation && current.displayMode === state.displayMode
+    && JSON.stringify(current.verses) === JSON.stringify(state.verses)
+    && JSON.stringify(current.presentation) === JSON.stringify(state.presentation)
   const selectionChanged = !stage || current.reference !== state.reference
     || current.translation !== state.translation || current.displayMode !== state.displayMode
     || current.activeVerseIndex !== state.activeVerseIndex || current.verses.length !== state.verses.length
   current = state
+  if (verseOnlyChange) {
+    if (current.displayMode === "single") stage.querySelector(".stage-content").innerHTML = passageVersesMarkup()
+    else {
+      stage.querySelectorAll(".verse").forEach((verse, index) => {
+        const active = index === (current.activeVerseIndex || 0)
+        verse.classList.toggle("active-verse", active)
+        if (active) verse.setAttribute("aria-current", "true")
+        else verse.removeAttribute("aria-current")
+      })
+    }
+    if (selectionChanged) scrollToActiveVerse(stage)
+    return
+  }
   renderOutput()
   const output = document.querySelector(".output-stage")
   if (selectionChanged) scrollToActiveVerse(output)
