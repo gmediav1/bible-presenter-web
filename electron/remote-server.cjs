@@ -128,18 +128,35 @@ function createRemoteServer({ onCommand, getState, addresses = null, host = "0.0
         const state = getState() || {}
         const recentReferences = Array.isArray(state.recentReferences)
           ? [...new Set(state.recentReferences.filter((reference) => typeof reference === "string").map((reference) => reference.trim()).filter((reference) => reference && reference.length <= 120))].slice(0, 3)
-          : null
+          : []
+        const verseCount = Array.isArray(state.verses) ? state.verses.length : 0
+        const index = Number.isInteger(state.activeVerseIndex)
+          ? Math.max(0, Math.min(verseCount - 1, state.activeVerseIndex))
+          : 0
+        const number = state.verses?.[index]?.number
         return sendJson(response, 200, {
           reference: typeof state.reference === "string" ? state.reference.slice(0, 120) : "",
           translation: TRANSLATIONS.has(state.translation) ? state.translation : "nlt",
           title: typeof state.title === "string" ? state.title.slice(0, 160) : "",
           error: typeof state.error === "string" ? state.error.slice(0, 240) : "",
-          ...(recentReferences ? { recentReferences } : {})
+          recentReferences,
+          activeVerse: verseCount ? {
+            number: typeof number === "number" || typeof number === "string" ? number : null,
+            hasPrevious: index > 0,
+            hasNext: index < verseCount - 1
+          } : null
         })
       }
       if (request.method === "POST" && pathname === "/api/command") {
         if (!originAllowed(request)) return sendJson(response, 403, { error: "Ungültiger Ursprung." })
         const body = await readJson(request)
+        if (body && Object.hasOwn(body, "verseStep")) {
+          if (body.verseStep !== -1 && body.verseStep !== 1) {
+            return sendJson(response, 400, { error: "Ungültige Versrichtung." })
+          }
+          await onCommand({ verseStep: body.verseStep })
+          return sendJson(response, 202, { ok: true })
+        }
         const reference = typeof body?.reference === "string" ? body.reference.trim() : ""
         const translation = body?.translation
         if (!reference || reference.length > 120 || !TRANSLATIONS.has(translation) || typeof body?.tenVerses !== "boolean") {

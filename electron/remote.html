@@ -26,6 +26,15 @@
         <div class="connected"><span class="connected-dot" aria-hidden="true"></span>Mit dem Laptop verbunden</div>
         <p class="current-label">Aktuelle Anzeige</p>
         <p id="current-passage" class="current-passage">Wird geladen …</p>
+        <div class="verse-navigation" role="group" aria-label="Vers auf Bildschirm 2 auswählen">
+          <button id="previous-verse" type="button" aria-label="Vorheriger Vers" disabled>↑</button>
+          <output id="active-verse" aria-live="polite">Kein Vers aktiv</output>
+          <button id="next-verse" type="button" aria-label="Nächster Vers" disabled>↓</button>
+        </div>
+        <section class="recent-references" aria-label="Zuletzt angezeigte Bibelstellen">
+          <span class="recent-label">Zuletzt angezeigt</span>
+          <div id="recent-list" class="recent-list"><span class="recent-empty">Noch keine Stellen angezeigt.</span></div>
+        </section>
         <form id="reference-form">
           <label for="reference">Bibelstelle</label>
           <div class="reference-search">
@@ -52,10 +61,6 @@
             <button type="button" data-reference-key="-" aria-label="- einfügen">-</button>
             <button class="keypad-clear" type="button" id="clear-reference" aria-label="Eingabe vollständig löschen">Clear</button>
           </div>
-          <section class="recent-references" aria-label="Zuletzt angezeigte Bibelstellen">
-            <span class="recent-label">Zuletzt angezeigt</span>
-            <div id="recent-list" class="recent-list"><span class="recent-empty">Noch keine Stellen angezeigt.</span></div>
-          </section>
           <label for="translation">Übersetzung</label>
           <select id="translation">
             <option value="nlt">NLT · New Living Translation</option>

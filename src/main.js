@@ -25,6 +25,8 @@ let current = savedState?.translation === "niv" && !savedState.verses?.length
   ? { ...savedState, translation: "nlt" }
   : savedState || defaultState
 current.presentation = normalizePresentation(current.presentation)
+current.displayMode = current.displayMode === "single" ? "single" : "vertical"
+current.activeVerseIndex = Math.min(Math.max(0, current.verses.length - 1), Math.max(0, current.activeVerseIndex || 0))
 let recentReferences = readRecentReferences(localStorage)
 if (!recentReferences.length && savedState?.verses?.length) recentReferences = rememberRecentReference(localStorage, savedState.reference)
 let appearanceOpen = false
@@ -41,6 +43,7 @@ if (isOutputWindow) {
   document.title = "Bible Presenter - Ausgabe"
   document.body.classList.add("output-mode")
   renderOutput()
+  scrollToActiveVerse(document.querySelector(".output-stage"))
   if (desktop) desktop.getPresentationState().then(applyOutputState)
   else channel?.postMessage({ type: "request-state" })
   window.addEventListener("focus", syncOutputFromStorage)
@@ -56,6 +59,7 @@ if (isOutputWindow) {
     desktop.getSettings().then(applyDesktopSettings)
     desktop.getRemoteStatus().then(applyRemoteStatus)
     desktop.onRemoteCommand(handleRemoteCommand)
+    publishState()
   }
 }
 
@@ -86,7 +90,7 @@ function render() {
   const passageMarkup = current.loading
     ? `<div class="skeleton reference-skeleton"></div><div class="skeleton verse-skeleton"></div><div class="skeleton verse-skeleton short"></div>`
     : current.verses.length
-      ? current.verses.map((verse) => verseMarkup(verse)).join("")
+      ? passageVersesMarkup()
       : `<div class="empty"><p>Stelle eingeben und anzeigen.</p><span>Zum Beispiel: John 3:16-18</span></div>`
 
   app.innerHTML = `
@@ -139,6 +143,11 @@ function render() {
           </div>
         </section>
         <div class="output-controls">
+          <label class="display-label" for="display-mode">Ansicht</label>
+          <select id="display-mode">
+            <option value="vertical">Vertikaler Text</option>
+            <option value="single" ${current.displayMode === "single" ? "selected" : ""}>Vers für Vers</option>
+          </select>
           <button id="open-output" class="output-button" type="button">${desktop ? "Ausgabe auf Bildschirm 2 öffnen" : "Ausgabefenster öffnen"}</button>
           <p>${desktop ? "Der zweite Bildschirm wird automatisch erkannt und im Vollbild verwendet." : "Danach das Fenster auf Bildschirm 2 in Vollbild setzen."}</p>
           ${desktop ? '<button id="check-updates" class="secondary-button" type="button">Nach Updates suchen</button>' : ""}
@@ -149,7 +158,11 @@ function render() {
         <footer><span>8 Übersetzungen eingerichtet</span><span class="status ${current.verses.length ? "ready" : ""}">${current.verses.length ? "Live bereit" : "Bereit"}</span></footer>
       </aside>
       <section class="stage-wrap">
-        <div class="stage-toolbar"><span>${selected.short} - ${selected.name}</span><button id="fullscreen" type="button">Vollbild</button></div>
+        <div class="stage-toolbar"><span>${selected.short} - ${selected.name}</span><div class="stage-actions">
+          <button id="previous-verse" type="button" aria-label="Vorheriger Vers" ${current.loading || !current.activeVerseIndex ? "disabled" : ""}>↑</button>
+          <button id="next-verse" type="button" aria-label="Nächster Vers" ${current.loading || (current.activeVerseIndex || 0) >= current.verses.length - 1 ? "disabled" : ""}>↓</button>
+          <button id="fullscreen" type="button">Vollbild</button>
+        </div></div>
         <article class="stage" aria-live="polite">
           <div class="stage-content">
             ${passageMarkup}
@@ -195,13 +208,22 @@ function render() {
     render()
     if (current.verses.length) loadPassage()
   }))
+  document.querySelector("#previous-verse").addEventListener("click", () => stepVerse(-1))
+  document.querySelector("#next-verse").addEventListener("click", () => stepVerse(1))
   document.querySelector("#fullscreen").addEventListener("click", toggleFullscreen)
+  document.querySelector("#display-mode").addEventListener("change", (event) => {
+    current.displayMode = event.currentTarget.value
+    render()
+    publishState()
+  })
   document.querySelector("#open-output").addEventListener("click", openOutput)
   document.querySelector("#check-updates")?.addEventListener("click", checkForUpdates)
   document.querySelector("#previous-chapter").addEventListener("click", () => shiftChapter(-1))
   document.querySelector("#next-chapter").addEventListener("click", () => shiftChapter(1))
   document.querySelector("#show-ten-verses").addEventListener("click", showTenVerses)
-  document.querySelector(".stage").addEventListener("scroll", syncOutputScroll, { passive: true })
+  const stage = document.querySelector(".stage")
+  scrollToActiveVerse(stage)
+  stage.addEventListener("scroll", syncOutputScroll, { passive: true })
   wirePresentationSettings()
   applyPresentationStyle(document.querySelector(".stage"), current.presentation)
   document.querySelector("#output-display")?.addEventListener("change", async (event) => {
@@ -263,7 +285,24 @@ async function copyRemoteUrl(index) {
   field.focus()
 }
 
+function stepVerse(direction) {
+  if (current.loading || !current.verses.length) return
+  const next = Math.max(0, Math.min(current.verses.length - 1, (current.activeVerseIndex || 0) + direction))
+  if (next === current.activeVerseIndex) return
+  current.activeVerseIndex = next
+  const stage = document.querySelector(".stage")
+  stage.querySelector(".stage-content").innerHTML = passageVersesMarkup()
+  scrollToActiveVerse(stage)
+  document.querySelector("#previous-verse").disabled = next === 0
+  document.querySelector("#next-verse").disabled = next === current.verses.length - 1
+  publishState()
+}
+
 function handleRemoteCommand(command) {
+  if (command?.verseStep === -1 || command?.verseStep === 1) {
+    stepVerse(command.verseStep)
+    return
+  }
   const input = document.querySelector("#reference")
   if (!input || typeof command?.reference !== "string") return
   const requested = command.reference.trim()
@@ -428,7 +467,7 @@ function handleReferenceKeys(event) {
 function renderOutput() {
   const selected = translations.find((translation) => translation.id === current.translation) || translations[0]
   const passageMarkup = current.verses.length
-    ? current.verses.map((verse) => verseMarkup(verse)).join("")
+    ? passageVersesMarkup()
     : `<div class="empty"><p>Ausgabe verbunden.</p><span>Wähle im Bedienfenster eine Bibelstelle.</span></div>`
 
   app.innerHTML = `
@@ -441,8 +480,26 @@ function renderOutput() {
   applyPresentationStyle(document.querySelector(".output-stage"), current.presentation)
 }
 
-function verseMarkup(verse) {
-  return `<p class="verse"><sup>${verse.number}</sup>${escapeHtml(displayVerseText(verse))}</p>`
+function passageVersesMarkup() {
+  const index = current.activeVerseIndex || 0
+  if (current.displayMode === "single") return verseMarkup(current.verses[index], false)
+  return current.verses.map((verse, position) => verseMarkup(verse, position === index)).join("")
+}
+
+function scrollToActiveVerse(stage) {
+  const verse = stage.querySelector(".active-verse")
+  if (!verse) return
+  const top = verse.getBoundingClientRect().top - stage.getBoundingClientRect().top + stage.scrollTop
+  const inset = Math.min(64, stage.clientHeight * 0.1)
+  const target = current.activeVerseIndex === 0 ? 0 : top - inset
+  if (stage.matches(".stage")) {
+    stage.dataset.programmaticScroll = String(Math.max(0, Math.min(target, stage.scrollHeight - stage.clientHeight)))
+  }
+  stage.scrollTop = target
+}
+
+function verseMarkup(verse, active) {
+  return `<p class="verse${active ? " active-verse" : ""}"${active ? ' aria-current="true"' : ""}><sup>${escapeHtml(verse.number)}</sup>${escapeHtml(displayVerseText(verse))}</p>`
 }
 
 function displayVerseText(verse) {
@@ -559,6 +616,9 @@ function applyPresentationStyle(element, presentation) {
 
 function syncOutputScroll(event) {
   const source = event.currentTarget
+  const programmaticScroll = source.dataset.programmaticScroll
+  delete source.dataset.programmaticScroll
+  if (programmaticScroll !== undefined && Math.abs(source.scrollTop - Number(programmaticScroll)) < 1) return
   const maximum = source.scrollHeight - source.clientHeight
   if (maximum <= 0) return
   const position = source.scrollTop / maximum
@@ -569,7 +629,7 @@ function syncOutputScroll(event) {
 
 function applyOutputScroll(position) {
   const ratio = Number(position)
-  if (!Number.isFinite(ratio)) return
+  if (!Number.isFinite(ratio) || current.displayMode === "single") return
   const output = document.querySelector(".output-stage")
   if (!output) return
   requestAnimationFrame(() => { output.scrollTop = Math.max(0, Math.min(1, ratio)) * (output.scrollHeight - output.clientHeight) })
@@ -582,8 +642,8 @@ async function loadPassage(event) {
   syncReferenceFields(current.reference, field?.id)
   const cached = readCachedPassage(localStorage, current.translation, current.reference)
   if (cached) {
-    current = { ...current, ...cached, loading: false, error: "" }
-    recentReferences = rememberRecentReference(localStorage, current.reference)
+    current = { ...current, ...cached, activeVerseIndex: 0, loading: false, error: "" }
+    if (current.verses.length) recentReferences = rememberRecentReference(localStorage, current.reference)
     render()
     publishState()
     return
@@ -599,7 +659,7 @@ async function loadPassage(event) {
     const payload = result.payload
     if (!result.ok) throw new Error(payload.error || "Die Bibelstelle konnte nicht geladen werden.")
     cachePassage(localStorage, current.translation, current.reference, payload)
-    current = { ...current, ...payload, loading: false, error: "" }
+    current = { ...current, ...payload, activeVerseIndex: 0, loading: false, error: "" }
     if (current.verses.length) recentReferences = rememberRecentReference(localStorage, current.reference)
   } catch (error) {
     current.loading = false
@@ -657,8 +717,12 @@ async function openOutput() {
 
 function publishState() {
   const state = { ...current, recentReferences: [...recentReferences], loading: false }
-  localStorage.setItem("bible-presenter-live", JSON.stringify(state))
   desktop?.sendPresentationState(state)
+  try {
+    localStorage.setItem("bible-presenter-live", JSON.stringify(state))
+  } catch {
+    // The live channels still work if storage is unavailable or full.
+  }
   desktop?.saveControlPreferences({ reference: state.reference, translation: state.translation })
   channel?.postMessage({ type: "state", state })
   if (outputWindow && !outputWindow.closed) outputWindow.postMessage({ type: "state", state }, location.origin)
@@ -669,8 +733,16 @@ function applyOutputState(state) {
   const signature = JSON.stringify(state)
   if (signature === outputStateSignature) return
   outputStateSignature = signature
+  const stage = document.querySelector(".output-stage")
+  const previousScroll = stage?.scrollTop || 0
+  const selectionChanged = !stage || current.reference !== state.reference
+    || current.translation !== state.translation || current.displayMode !== state.displayMode
+    || current.activeVerseIndex !== state.activeVerseIndex || current.verses.length !== state.verses.length
   current = state
   renderOutput()
+  const output = document.querySelector(".output-stage")
+  if (selectionChanged) scrollToActiveVerse(output)
+  else output.scrollTop = previousScroll
 }
 
 function syncOutputFromStorage() {

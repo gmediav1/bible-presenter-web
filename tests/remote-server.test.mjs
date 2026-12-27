@@ -7,11 +7,22 @@ const { createRemoteServer, getLanAddresses } = require("../electron/remote-serv
 
 test("Handy wird gekoppelt und kann nur mit Token Bibelstellen senden", async () => {
   const commands = []
+  const state = {
+    reference: "John 3",
+    translation: "kjv",
+    title: "King James Version · John 3",
+    verses: [{ number: 1, text: "nicht senden" }, { number: 2 }],
+    activeVerseIndex: 0,
+    recentReferences: ["John 3", "Psalm 23", "Luke 1"]
+  }
   const remote = createRemoteServer({
     host: "127.0.0.1",
     addresses: [{ label: "Test", address: "127.0.0.1" }],
-    getState: () => ({ reference: "John 3", translation: "kjv", title: "King James Version · John 3", verses: [{ text: "nicht senden" }] }),
-    onCommand: (command) => commands.push(command)
+    getState: () => state,
+    onCommand: (command) => {
+      commands.push(command)
+      if (command.verseStep) state.activeVerseIndex += command.verseStep
+    }
   })
   const session = await remote.start()
   const origin = new URL(session.urls[0].url).origin
@@ -41,7 +52,24 @@ test("Handy wird gekoppelt und kann nur mit Token Bibelstellen senden", async ()
     assert.ok(token.length > 30)
 
     const status = await fetch(`${origin}/api/status`, { headers: { Authorization: `Bearer ${token}` } })
-    assert.deepEqual(await status.json(), { reference: "John 3", translation: "kjv", title: "King James Version · John 3", error: "" })
+    assert.deepEqual(await status.json(), {
+      reference: "John 3", translation: "kjv", title: "King James Version · John 3", error: "",
+      recentReferences: ["John 3", "Psalm 23", "Luke 1"],
+      activeVerse: { number: 1, hasPrevious: false, hasNext: true }
+    })
+
+    const step = (verseStep) => fetch(`${origin}/api/command`, {
+      method: "POST", headers: { Origin: origin, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ verseStep })
+    })
+    assert.equal((await step(2)).status, 400)
+    assert.equal((await step(1)).status, 202)
+    state.recentReferences = ["Matthew 5", "John 3", "Psalm 23"]
+    const updated = await fetch(`${origin}/api/status`, { headers: { Authorization: `Bearer ${token}` } })
+    const updatedState = await updated.json()
+    assert.deepEqual(updatedState.activeVerse, { number: 2, hasPrevious: true, hasNext: false })
+    assert.deepEqual(updatedState.recentReferences, ["Matthew 5", "John 3", "Psalm 23"])
+    assert.equal((await step(-1)).status, 202)
 
     const invalid = await fetch(`${origin}/api/command`, {
       method: "POST", headers: { Origin: origin, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -54,7 +82,11 @@ test("Handy wird gekoppelt und kann nur mit Token Bibelstellen senden", async ()
       body: JSON.stringify({ reference: "Joh 3:1", translation: "nlt", tenVerses: true })
     })
     assert.equal(accepted.status, 202)
-    assert.deepEqual(commands, [{ reference: "Joh 3:1", translation: "nlt", tenVerses: true }])
+    assert.deepEqual(commands, [
+      { verseStep: 1 },
+      { verseStep: -1 },
+      { reference: "Joh 3:1", translation: "nlt", tenVerses: true }
+    ])
   } finally { await remote.stop() }
   assert.equal(remote.status().active, false)
 })

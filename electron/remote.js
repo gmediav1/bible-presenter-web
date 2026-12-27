@@ -7,6 +7,9 @@ const currentPassage = document.querySelector("#current-passage")
 const referenceInput = document.querySelector("#reference")
 const suggestionList = document.querySelector("#reference-suggestions")
 const recentList = document.querySelector("#recent-list")
+const previousVerse = document.querySelector("#previous-verse")
+const nextVerse = document.querySelector("#next-verse")
+const activeVerse = document.querySelector("#active-verse")
 const translation = document.querySelector("#translation")
 const tokenKey = "bible-presenter-remote-token"
 let token = sessionStorage.getItem(tokenKey) || ""
@@ -15,6 +18,9 @@ let translationTouched = false
 let referenceSuggestions = []
 let activeSuggestion = -1
 let recentReferences = []
+let verseNavigation = null
+let stepping = false
+let refreshing = false
 
 function setMessage(text, error = false) {
   message.textContent = text
@@ -122,8 +128,9 @@ function clearReference() {
 }
 
 function paintRecentReferences(references) {
-  if (!Array.isArray(references)) return
-  recentReferences = [...new Set(references.filter((reference) => typeof reference === "string").map((reference) => reference.trim()).filter(Boolean))].slice(0, 3)
+  const next = Array.isArray(references) ? references.slice(0, 3) : []
+  if (next.length === recentReferences.length && next.every((reference, index) => reference === recentReferences[index])) return
+  recentReferences = next
   recentList.innerHTML = recentReferences.length
     ? recentReferences.map((reference) => `<button type="button" data-recent-reference="${escapeHtml(reference)}" title="${escapeHtml(reference)} erneut anzeigen">${escapeHtml(reference)}</button>`).join("")
     : '<span class="recent-empty">Noch keine Stellen angezeigt.</span>'
@@ -132,13 +139,37 @@ function paintRecentReferences(references) {
   })
 }
 
+function paintVerseNavigation() {
+  activeVerse.textContent = verseNavigation ? `Vers ${verseNavigation.number ?? "–"}` : "Kein Vers aktiv"
+  previousVerse.disabled = stepping || !verseNavigation?.hasPrevious
+  nextVerse.disabled = stepping || !verseNavigation?.hasNext
+}
+
+async function stepVerse(direction) {
+  if (stepping) return
+  stepping = true
+  paintVerseNavigation()
+  try {
+    await request("/api/command", { method: "POST", body: JSON.stringify({ verseStep: direction }) })
+  } catch (error) {
+    setMessage(error.message || "Vers konnte nicht gewechselt werden.", true)
+  } finally {
+    stepping = false
+    paintVerseNavigation()
+    refreshStatus()
+  }
+}
+
 async function refreshStatus() {
-  if (!token) return
+  if (!token || refreshing) return
+  refreshing = true
   try {
     const state = await request("/api/status")
     showPaired(true)
     currentPassage.textContent = state.title || state.reference || "Noch keine Bibelstelle angezeigt"
-    if (state.recentReferences) paintRecentReferences(state.recentReferences)
+    paintRecentReferences(state.recentReferences)
+    verseNavigation = state.activeVerse
+    paintVerseNavigation()
     if (translationTouched && state.translation === translation.value) translationTouched = false
     if (state.translation && !sending && !translationTouched) translation.value = state.translation
     if (state.error) setMessage(state.error, true)
@@ -149,6 +180,8 @@ async function refreshStatus() {
       showPaired(false)
       setMessage("Verbindung beendet. Starte die Handy-Steuerung am Laptop erneut.", true)
     } else setMessage("Laptop gerade nicht erreichbar.", true)
+  } finally {
+    refreshing = false
   }
 }
 
@@ -224,6 +257,9 @@ document.querySelector("#ten-verses").addEventListener("click", () => sendRefere
 document.querySelector("#previous-chapter").addEventListener("click", () => shiftChapter(-1))
 document.querySelector("#next-chapter").addEventListener("click", () => shiftChapter(1))
 document.querySelector("#translation").addEventListener("change", () => { translationTouched = true })
+previousVerse.addEventListener("click", () => stepVerse(-1))
+nextVerse.addEventListener("click", () => stepVerse(1))
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshStatus() })
 showPaired(Boolean(token))
 if (token) refreshStatus()
-setInterval(() => { if (!document.hidden) refreshStatus() }, 3000)
+setInterval(() => { if (!document.hidden) refreshStatus() }, 1000)
